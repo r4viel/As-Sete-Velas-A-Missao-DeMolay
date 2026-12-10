@@ -2,6 +2,7 @@ from Classes import Jacques, Peralde, Geofrey
 from Sistemas import SistemaVirtude, GerenciadorFases
 from Transicoes import TransicaoNarrativa, TEXTOS_TRANSICAO
 from Musica import MusicaCombate
+from EasterEgg import CodigoKonami, PortaSecreta
 import pygame
 import sys
 import os
@@ -468,6 +469,8 @@ virtude = None
 gerenciador_fases = None
 pontuacao = 0
 transicao = None  # TransicaoNarrativa ativa (None = jogo liberado)
+konami = CodigoKonami()
+porta_secreta = None  # animação do easter egg ativa
 
 
 # Personagem jogável de cada fase: Fase 1 = templário preto e branco (Peralde),
@@ -493,8 +496,10 @@ def avancar_fase_e_trocar_jogador():
 
 
 def reiniciar_combate():
-    global jogador, virtude, gerenciador_fases, pontuacao, transicao
+    global jogador, virtude, gerenciador_fases, pontuacao, transicao, porta_secreta
     transicao = None
+    porta_secreta = None
+    konami.reiniciar()
 
     jogador = criar_jogador_da_fase(1)
 
@@ -618,6 +623,28 @@ def atualizar_transicao(dt, eventos):
         transicao = None
 
 
+def entrar_na_sala_secreta():
+    """Recomeça a Fase 2 (mesmos lutadores, posições iniciais) na sala especial."""
+    global jogador
+    jogador = criar_jogador_da_fase(2)
+    gerenciador_fases.inimigos = gerenciador_fases.fase.criar_inimigos()
+    gerenciador_fases.fundo_atual = PortaSecreta.carregar_sala((WIDTH, HEIGHT))
+
+
+def verificar_konami(dt, eventos, acoes_celular, movimento_celular):
+    """Só vale no início da Fase 2, antes do primeiro golpe. Devolve True se abriu a porta."""
+    global porta_secreta
+    if gerenciador_fases.numero_fase != 2 or gerenciador_fases.estado != gerenciador_fases.ESTADO_COMBATE:
+        return False
+    luta_comecou = any(p.tempo_invencivel > 0 for p in [jogador, *gerenciador_fases.inimigos])
+    if not konami.atualizar(dt, eventos, acoes_celular, movimento_celular, luta_comecou):
+        return False
+    cena = pygame.Surface((WIDTH, HEIGHT))
+    desenhar_combate(cena)
+    porta_secreta = PortaSecreta((WIDTH, HEIGHT), cena, entrar_na_sala_secreta, desenhar_combate)
+    return True
+
+
 def atualizar_combate(dt, teclas, eventos):
     if gerenciador_fases is None:
         return
@@ -639,8 +666,15 @@ def atualizar_combate(dt, teclas, eventos):
     agachar_pressionado = bool(teclas[pygame.K_DOWN] or teclas[pygame.K_s])
 
     # Celular: soma-se ao teclado/mouse/joystick
+    acoes_celular, movimento_mobile = [], {}
     if servidor_mobile is not None:
         movimento_mobile = servidor_mobile.obter_estado_movimento()
+        acoes_celular = list(servidor_mobile.consumir_eventos())
+
+    if verificar_konami(dt, eventos, acoes_celular, movimento_mobile):
+        return
+
+    if movimento_mobile:
         if movimento_mobile["esquerda"]:
             dx -= 1
         if movimento_mobile["direita"]:
@@ -685,14 +719,13 @@ def atualizar_combate(dt, teclas, eventos):
             elif event.button == 1:
                 jogador.pular()
 
-    if servidor_mobile is not None:
-        for acao in servidor_mobile.consumir_eventos():
-            if jogador is None or not jogador.esta_vivo():
-                continue
-            if acao == "atacar":
-                jogador.atacar()
-            elif acao == "pular":
-                jogador.pular()
+    for acao in acoes_celular:
+        if jogador is None or not jogador.esta_vivo():
+            continue
+        if acao == "atacar":
+            jogador.atacar()
+        elif acao == "pular":
+            jogador.pular()
 
     if jogador:
         jogador.atualizar(dt)
@@ -890,12 +923,20 @@ while running:
     elif game_state == "jogando":
         if transicao is not None:
             atualizar_transicao(dt, eventos)
+        elif porta_secreta is not None:
+            porta_secreta.atualizar(dt)
+            if servidor_mobile is not None:
+                servidor_mobile.consumir_eventos()  # toques durante a animação são descartados
+            if not porta_secreta.ativa:
+                porta_secreta = None
         else:
             teclas = pygame.key.get_pressed()
             atualizar_combate(dt, teclas, eventos)
 
         if transicao is not None:
             transicao.desenhar(tela_jogo)
+        elif porta_secreta is not None:
+            porta_secreta.desenhar(tela_jogo)
         else:
             desenhar_combate(tela_jogo)
             iniciar_transicao_de_fase_se_necessario()
